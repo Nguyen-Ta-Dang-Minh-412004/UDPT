@@ -122,13 +122,30 @@ def create_app(port, peers, all_nodes=None):
             db.set(key, value)
 
         return jsonify({"status": "replicated"})
+    
+    # ============ SYNC =============
+    @app.route("/sync/full")
+    def sync_full():
+        """Trả về toàn bộ dữ liệu cho follower rejoin"""
+        if not cluster.is_leader:
+            return jsonify({"error": "not leader"}), 403
+        
+        all_keys = db.getall()
+        data = {}
+        for key in all_keys:
+            if key.startswith("task_"):
+                data[key] = db.get(key)
+        
+        print(f"[SYNC] Leader {port} gửi {len(data)} tasks cho follower")
+        return jsonify({"data": data})
+    
 
     # ============ HEARTBEAT & CLUSTER MGMT ============
     @app.route("/heartbeat")
     def heartbeat():
         """Nhận heartbeat từ leader"""
         info = cluster.receive_heartbeat()
-        cluster.current_leader = request.remote_addr or cluster.current_leader
+        # cluster.current_leader = request.remote_addr or cluster.current_leader
         return jsonify(info)
 
     @app.route("/status")
@@ -160,6 +177,17 @@ def create_app(port, peers, all_nodes=None):
             "is_leader": cluster.is_leader
         })
 
+
     # Khởi động election monitor
     cluster.start_election_monitor()
+    
+    # Đồng bộ dữ liệu sau khi election ổn định
+    import threading
+    def delayed_sync():
+        time.sleep(3)  # Đợi election ổn định
+        cluster.sync_from_leader(db)
+    
+    sync_thread = threading.Thread(target=delayed_sync, daemon=True)
+    sync_thread.start()
+    
     return app, cluster

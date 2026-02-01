@@ -45,12 +45,13 @@ class ClusterManager:
                 time.sleep(1)
         threading.Thread(target=monitor, daemon=True).start()
 
+
     def start_election(self):
         """Chọn node có port nhỏ nhất còn sống làm leader"""
         alive_nodes = []
         for node in self.all_nodes:
             try:
-                r = requests.get(f"{node}/health", timeout=1)
+                r = requests.get(f"{node}/health", timeout=2)  # Tăng timeout lên 2s
                 if r.status_code == 200:
                     alive_nodes.append(node)
             except:
@@ -61,14 +62,18 @@ class ClusterManager:
             return
 
         new_leader = min(alive_nodes + [f"http://127.0.0.1:{self.port}"])
+        old_leader = self.current_leader  # Lưu leader cũ
         self.current_leader = new_leader
+        
+        was_leader = self.is_leader
         self.is_leader = (f"http://127.0.0.1:{self.port}" == new_leader)
 
         if self.is_leader:
-            print(f" Node {self.port} trở thành LEADER")
+            if not was_leader:  # Chỉ print khi MỚI trở thành leader
+                print(f"✅ Node {self.port} trở thành LEADER")
             self.start_heartbeat()
         else:
-            print(f" Node {self.port} theo LEADER {self.current_leader}")
+            print(f"📌 Node {self.port} theo LEADER {self.current_leader}")
 
     # ================== REPLICATION ==================
     def replicate_to_followers(self, key, value):
@@ -80,7 +85,7 @@ class ClusterManager:
         for node in self.peers:
             try:
                 requests.post(f"{node}/replicate",
-                              json={"key": key, "value": value}, timeout=2)
+                              json={"key": key, "value": value}, timeout= 0.5)
             except Exception as e:
                 print(f"[{self.port}] ❌ Lỗi replicate tới {node}: {e.__class__.__name__}")
 
@@ -89,6 +94,36 @@ class ClusterManager:
         """Nhận heartbeat từ leader"""
         self.last_heartbeat = time.time()
         return {"status": "alive", "leader": self.current_leader or "unknown"}
+    
+
+    # ================== SYNC ==========================
+    def sync_from_leader(self, db):
+        """Đồng bộ toàn bộ dữ liệu từ leader khi rejoin"""
+        if self.current_leader and not self.is_leader:
+            try:
+                leader_url = self.current_leader
+                
+                print(f"[SYNC] Node {self.port} đang đồng bộ từ leader {leader_url}...")
+                response = requests.get(f"{leader_url}/sync/full", timeout=3)
+                
+                if response.status_code == 200:
+                    all_data = response.json()["data"]
+                    print(f"[SYNC] Nhận được {len(all_data)} tasks từ leader")
+                    old_keys = [k for k in db.getall() if k.startswith("task_")]
+                    for key in old_keys:
+                        db.rem(key)
+                    
+                    # Ghi dữ liệu mới
+                    for key, value in all_data.items():
+                        db.set(key, value)
+                    
+                    print(f"✅ [SYNC] Node {self.port} đã sync xong!")
+                    return True
+                else:
+                    print(f"❌ [SYNC] Leader trả về status {response.status_code}")
+            except Exception as e:
+                print(f"❌ [SYNC] Lỗi khi sync: {e}")
+        return False
 
     # ================== UTILS =========================
     def shutdown(self):
