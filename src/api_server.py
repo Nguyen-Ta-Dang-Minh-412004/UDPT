@@ -178,14 +178,28 @@ def create_app(port, peers, all_nodes=None):
         })
 
 
-    # Khởi động election monitor
+
     cluster.start_election_monitor()
     
     # Đồng bộ dữ liệu sau khi election ổn định
     import threading
+    import requests
+    
     def delayed_sync():
-        time.sleep(3)  # Đợi election ổn định
-        cluster.sync_from_leader(db)
+        # Đợi election ổn định
+        time.sleep(3)
+        
+        print(f"\n[SYNC-INIT] Node {port} bắt đầu merge dữ liệu...")
+        
+        # Merge dữ liệu từ các node khác (cho cả leader lẫn follower)
+        cluster.merge_data_from_peers(db)
+        
+        # Nếu là follower, sync thêm từ leader
+        if not cluster.is_leader and cluster.current_leader:
+            print(f"[SYNC-INIT] Node là follower, sync từ leader...")
+            cluster.sync_from_leader(db)
+        else:
+            print(f"[SYNC-INIT] Node là leader, hoàn tất merge!")
     
     sync_thread = threading.Thread(target=delayed_sync, daemon=True)
     sync_thread.start()

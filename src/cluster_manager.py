@@ -31,11 +31,31 @@ class ClusterManager:
                 time.sleep(2)
         threading.Thread(target=heartbeat, daemon=True).start()
 
-    # ================== ELECTION MONITOR ==============
+    # # ================== ELECTION MONITOR ==============
+    # def start_election_monitor(self):
+    #     """Theo dõi leader và tự bầu khi leader chết"""
+    #     def monitor():
+    #         print(f"[ELECTION] Node {self.port} bắt đầu theo dõi leader.")
+    #         while self.alive:
+    #             if not self.is_leader:
+    #                 # kiểm tra thời gian từ lần cuối có heartbeat
+    #                 if time.time() - self.last_heartbeat > self.election_timeout:
+    #                     print(f"\n[ELECTION] Leader mất! Node {self.port} bắt đầu bầu cử.")
+    #                     self.start_election()
+    #             time.sleep(1)
+    #     threading.Thread(target=monitor, daemon=True).start()
+
     def start_election_monitor(self):
         """Theo dõi leader và tự bầu khi leader chết"""
         def monitor():
             print(f"[ELECTION] Node {self.port} bắt đầu theo dõi leader.")
+            
+            # CHẠY ELECTION NGAY KHI MỚI KHỞI ĐỘNG
+            time.sleep(0.5)  # Đợi một chút cho Flask khởi động
+            print(f"[ELECTION] Node {self.port} chạy election lần đầu...")
+            self.start_election()
+            
+            # Sau đó mới theo dõi liên tục
             while self.alive:
                 if not self.is_leader:
                     # kiểm tra thời gian từ lần cuối có heartbeat
@@ -125,6 +145,43 @@ class ClusterManager:
                 print(f"❌ [SYNC] Lỗi khi sync: {e}")
         return False
 
+    # ================== MERGE DATA ====================
+    def merge_data_from_peers(self, db):
+        """Thu thập và merge dữ liệu từ tất cả nodes trong cluster"""
+        print(f"[MERGE] Node {self.port} đang thu thập dữ liệu từ cluster...")
+        all_tasks = {}
+        
+        for node_url in self.all_nodes:
+            if node_url == f"http://127.0.0.1:{self.port}":
+                continue  # Bỏ qua chính mình
+            try:
+                response = requests.get(f"{node_url}/tasks", timeout=2)
+                if response.status_code == 200:
+                    tasks = response.json().get("tasks", [])
+                    for task in tasks:
+                        task_id = task.get("id")
+                        # Lưu task nếu chưa có
+                        if task_id and task_id not in all_tasks:
+                            all_tasks[task_id] = task
+                    print(f"  ✅ Lấy được {len(tasks)} tasks từ {node_url}")
+            except Exception as e:
+                print(f"  ❌ Không thể lấy dữ liệu từ {node_url}: {e.__class__.__name__}")
+        
+        # Merge dữ liệu vào DB
+        if all_tasks:
+            print(f"[MERGE] Đang merge {len(all_tasks)} tasks vào DB...")
+            merged_count = 0
+            for task_id, task in all_tasks.items():
+                key = f"task_{task_id}"
+                if not db.exists(key):
+                    db.set(key, task)
+                    merged_count += 1
+            print(f"✅ [MERGE] Đã thêm {merged_count} tasks mới vào DB!")
+            return merged_count
+        else:
+            print(f"[MERGE] Không có dữ liệu mới để merge")
+            return 0
+        
     # ================== UTILS =========================
     def shutdown(self):
         self.alive = False
